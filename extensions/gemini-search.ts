@@ -30,6 +30,13 @@ const GEMINI_ENDPOINT = (model: string) =>
 const MAX_SOURCES = 6;
 const RESOLVE_TIMEOUT_MS = 4000;
 
+// Transient statuses Google recommends retrying with exponential backoff.
+// 503 in particular signals temporary overload / high demand on the model.
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+const MAX_RETRIES = 3; // total attempts per tier = MAX_RETRIES + 1
+const MAX_BACKOFF_MS = 16_000;
+const MAX_RETRY_AFTER_MS = 60_000;
+
 const SYSTEM_INSTRUCTION = `You are a web research assistant with live internet access via two tools: google_search (web search) and url_context (fetch & read specific URLs the user gives you).
 RULES:
 - ALWAYS ground your answer using these tools. Never answer from memory alone — search the web and/or read any URLs provided.
@@ -159,14 +166,100 @@ async function runSearch(
     });
   };
 
-  // 1) Try Flex first (50% cheaper, but slow / sheddlable).
-  // 2) On timeout, retry once without Flex (standard tier, longer timeout).
+  /**
+   * Sleep that rejects early if the caller aborts. Keeps retries responsive to
+   * cancellation.
+   */
+  const sleep = (ms: number): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const t = setTimeout(resolve, ms);
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(t);
+          reject(new Error("aborted"));
+        },
+        { once: true },
+      );
+    });
+
+  /**
+   * Parse a `Retry-After` header (seconds or HTTP-date) into milliseconds.
+   */
+  const parseRetryAfter = (header: string | null): number | undefined => {
+    if (!header) return undefined;
+    const secs = Number(header);
+    if (Number.isFinite(secs)) return secs * 1000;
+    const date = Date.parse(header);
+    if (Number.isFinite(date)) return Math.max(0, date - Date.now());
+    return undefined;
+  };
+
+  /**
+   * Exponential backoff with jitter (Google's recommended strategy for 503).
+   * Honors `Retry-After` when the server provides it.
+   */
+  const backoffDelay = (
+    attempt: number,
+    retryAfterMs?: number,
+  ): number => {
+    if (retryAfterMs !== undefined) {
+      return Math.min(retryAfterMs, MAX_RETRY_AFTER_MS);
+    }
+    const base = Math.min(1000 * 2 ** attempt, MAX_BACKOFF_MS);
+    return base + Math.random() * 500; // jitter to avoid thundering herd
+  };
+
+  /**
+   * Fetch with bounded retries on transient errors (429/5xx) and network
+   * failures. Returns the last response if retries are exhausted (so the
+   * caller can still inspect status / fall back to another tier).
+   */
+  const fetchWithRetry = async (
+    serviceTier: "flex" | "standard",
+    timeoutMs: number,
+  ): Promise<Response> => {
+    let lastResponse: Response | undefined;
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      if (signal.aborted) throw new Error("aborted");
+      try {
+        const res = await doFetch(serviceTier, timeoutMs);
+        if (res.ok || !RETRYABLE_STATUS.has(res.status)) return res;
+        lastResponse = res;
+        lastError = undefined;
+      } catch (err) {
+        if (signal.aborted) throw err; // user cancelled
+        lastError = err;
+        lastResponse = undefined;
+      }
+      if (attempt < MAX_RETRIES) {
+        const retryAfterMs = parseRetryAfter(
+          lastResponse?.headers.get("retry-after") ?? null,
+        );
+        await sleep(backoffDelay(attempt, retryAfterMs));
+      }
+    }
+    if (lastResponse) return lastResponse;
+    throw lastError;
+  };
+
+  // 1) Try Flex first (50% cheaper, but slow / sheddable) with retries on
+  //    transient errors.
+  // 2) On timeout / network error OR a retryable status that exhausted retries,
+  //    fall back to the standard tier (longer timeout) and retry there too.
   let response: Response;
   try {
-    response = await doFetch("flex", flexTimeout);
+    response = await fetchWithRetry("flex", flexTimeout);
   } catch (err) {
     if (signal.aborted) throw err; // user cancelled — don't retry
-    response = await doFetch("standard", standardTimeout);
+    response = await fetchWithRetry("standard", standardTimeout);
+  }
+
+  // Flex can still return a retryable error after exhausting its retries
+  // (common — the Flex tier sheds load aggressively). Give standard a turn.
+  if (!response.ok && RETRYABLE_STATUS.has(response.status)) {
+    response = await fetchWithRetry("standard", standardTimeout);
   }
 
   if (!response.ok) {
