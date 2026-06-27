@@ -1,7 +1,7 @@
 {
   "name": "pi-gemini-search",
   "version": "0.1.0",
-  "description": "Web search & research tools for pi, backed by the Gemini API with Google Search grounding — keeps raw page noise out of your context.",
+  "description": "Web search & research tools for the Pi coding agent, backed by the Gemini API with Google Search grounding — keeps raw page noise out of your context.",
   "type": "module",
   "keywords": [
     "pi-package",

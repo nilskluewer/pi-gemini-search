@@ -1,6 +1,9 @@
 # pi-gemini-search
 
-Web search & research tools for [pi](https://github.com/earendil-works/pi),
+[![npm version](https://img.shields.io/npm/v/pi-gemini-search?style=for-the-badge)](https://www.npmjs.com/package/pi-gemini-search)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
+
+Web search & research tools for the [Pi coding agent](https://github.com/earendil-works/pi),
 backed by the Gemini API with Google Search grounding. The agent can call
 them autonomously to pull fresh information from the web — without dumping raw
 page contents into your conversation.
@@ -47,15 +50,21 @@ Get a key from [Google AI Studio](https://aistudio.google.com/apikey).
 ## Install
 
 ```bash
+pi install npm:pi-gemini-search
+```
+
+Or from GitHub:
+
+```bash
 pi install git:github.com/nilskluewer/pi-gemini-search
 # or pin a version:
 pi install git:github.com/nilskluewer/pi-gemini-search@v0.1.0
 ```
 
-Also on npm:
+Try without installing:
 
 ```bash
-pi install npm:pi-gemini-search
+pi -e git:github.com/nilskluewer/pi-gemini-search
 ```
 
 ## How it differs from just using `curl`
